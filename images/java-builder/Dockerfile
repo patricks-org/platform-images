@@ -9,8 +9,9 @@
 #   - Maven 3.9.16 pre-installed in the wrapper cache (~/.m2/wrapper), so ./mvnw on that
 #     version needs no download; other versions fall back to Google's Maven Central mirror
 #   - platform-deps:  resolve dependencies + plugins into ~/.m2 (its own cacheable layer)
-#   - platform-build: mvn verify (honours SKIP_TESTS), then the Spring Boot layered extract
-#                     into /layers, normalised to app.jar for java-runtime
+#   - platform-build: mvn verify (honours SKIP_TESTS; PLATFORM_MODULE picks the module of a
+#                     multi-module build), then the Spring Boot layered extract into /layers,
+#                     normalised to app.jar for java-runtime
 #
 # Apps use it with FROM --platform=$BUILDPLATFORM: bytecode is platform-neutral, so the
 # compile runs once on the build host's architecture even for a multi-arch app image.
