@@ -2,3 +2,5 @@
 mvnw text eol=lf
 *.cmd text eol=crlf
 images/*/bin/* text eol=lf
+images/*/lib/* text eol=lf
+images/*/maven-bake/bin/* text eol=lf

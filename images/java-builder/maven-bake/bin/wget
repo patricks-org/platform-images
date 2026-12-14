@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stand-in for wget, used only while baking Maven into java-builder (see the Dockerfile).
+# mvnw calls `wget [--quiet] <url> -O <dest>`; we hand it the zip that ADD already fetched
+# and checksum-verified. mvnw then checks distributionSha256Sum again and installs Maven
+# into the exact directory it would use for the Maven Central URL.
+set -eu
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-O" ]; then
+    cp /tmp/maven-bake/apache-maven-bin.zip "$2"
+    exit 0
+  fi
+  shift
+done
+echo "maven-bake wget stand-in: no -O <dest> argument" >&2
+exit 1

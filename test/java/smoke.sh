@@ -75,6 +75,10 @@ check "builder and runtime ship the same JDK" "builder JDK '$b_label' != runtime
   [ "$b_label" = "$rt_label" ]
 check "unzip and platform-* helpers present" "builder is missing unzip or the platform-deps / platform-build helpers" \
   docker run --rm "$builder_ref" sh -c 'command -v unzip >/dev/null && test -x /usr/local/bin/platform-deps && test -x /usr/local/bin/platform-build'
+# The fixture's wrapper pins the platform Maven version from Maven Central, so with no network
+# at all ./mvnw must still start: proof the baked install sits where the wrapper looks.
+check "Maven baked in (./mvnw starts with no network)" "builder has no Maven install for the fixture's wrapper URL; ./mvnw would download it" \
+  docker run --rm --network none -v "$here/fixture:/w:ro" -w /w "$builder_ref" sh -c "./mvnw -B -q --version >/dev/null"
 
 echo "--- fixture service"
 # Quiet on success, the full build log on failure: the cause (a Maven download error, a

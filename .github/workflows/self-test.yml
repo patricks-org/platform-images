@@ -45,5 +45,6 @@ jobs:
       - name: shellcheck (scripts and image helpers)
         if: ${{ !cancelled() }}
         run: |
-          mapfile -t files < <(git ls-files 'scripts/*.sh' 'test/*.sh' 'images/*/bin/*')
-          docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK_IMAGE" "${files[@]}"
+          mapfile -t files < <(git ls-files 'scripts/*.sh' 'test/*.sh' 'images/*/bin/*' 'images/*/lib/*' 'images/*/maven-bake/bin/*')
+          # -x: follow `. <library>` into images/*/lib, using the source-path directives.
+          docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK_IMAGE" -x "${files[@]}"
