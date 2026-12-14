@@ -4,6 +4,7 @@ Images have no SemVer. The tag scheme (`21`, `21.0.13.1`, `21.0.13.1-<YYYYMMDD>-
 
 ## Unreleased
 
+- `java-builder`: multi-module Maven projects. `platform-build` takes `PLATFORM_MODULE=<dir>` (default `.`, unchanged): it runs `./mvnw -pl <dir> -am verify` and takes the single runnable jar from `<dir>/target/`, with actionable errors for a bad value or a missing module. `platform-deps` detects an aggregator root (`<modules>`), checks every module's `pom.xml` was copied, and runs `dependency:go-offline -DexcludeReactor=true` instead of `dependency:resolve dependency:resolve-plugins`: `resolve` requires Maven to resolve each module's full dependency tree first, so a module depending on an unbuilt sibling failed looking for it in Maven Central. Single-module projects run exactly the same commands as before.
 - Every published index (`java-builder`, `java-runtime`) gets a SLSA v1 build provenance attestation from this repo's `publish.yml` (Sigstore keyless, also pushed to GHCR as a referrer). The golden path verifies it instead of trusting the `org.opencontainers.image.source` label. Digests published before this change have no attestation; bump to the new ones (pipeline-lab ADR 0015).
 
 ## 21.0.13.1-20261214-2b50f77 (2026-12-14)

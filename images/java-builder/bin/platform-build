@@ -5,6 +5,13 @@
 #                               image for untested code
 #   SKIP_TESTS=true             the golden path already ran the tests in its own job
 #
+#   PLATFORM_MODULE=. (default) single-module project: `mvn verify` at the root, jar from
+#                               target/
+#   PLATFORM_MODULE=<dir>       multi-module project: the module (relative directory) that
+#                               produces the Spring Boot jar. Builds it and the modules it
+#                               depends on (`mvn -pl <dir> -am verify`, so their tests run
+#                               too), and takes the jar from <dir>/target/
+#
 # Output: /layers/{dependencies,spring-boot-loader,snapshot-dependencies,application}/, with
 # the launcher jar always named app.jar (java-runtime's ENTRYPOINT runs /app/app.jar), so the
 # app's <finalName> doesn't matter.
@@ -19,26 +26,60 @@ case "$skip" in
     ;;
 esac
 
+# Accept "app/" and "./app" as "app" (and "./" as "."); anything else must be a plain
+# relative path inside the build context, because the jar is looked up in "$module/target/".
+module="${PLATFORM_MODULE:-.}"
+[ "$module" = "./" ] || module="${module%/}"
+module="${module#./}"
+[ -n "$module" ] || module="."
+if [ "$module" != "." ]; then
+  case "$module" in
+    /* | -* | .. | ../* | */.. | */../* | *[!A-Za-z0-9._/-]*)
+      echo "platform-build: PLATFORM_MODULE='$PLATFORM_MODULE' is not a module directory." >&2
+      echo "  Use the module's path relative to the project root, without '..' (e.g. ENV PLATFORM_MODULE=app)," >&2
+      echo "  or '.' (the default) for a single-module project." >&2
+      exit 2
+      ;;
+  esac
+  if [ ! -f "$module/pom.xml" ]; then
+    echo "platform-build: PLATFORM_MODULE=$module, but $(pwd)/$module/pom.xml does not exist." >&2
+    echo "  COPY the module (its pom.xml and src/) into the build stage before RUN platform-build," >&2
+    echo "  and check the name against <modules> in the root pom.xml." >&2
+    exit 2
+  fi
+fi
+
 # Same Maven and dependency sources as platform-deps chose (the wrapper's install dir
 # depends on its URL); platform_mvn also falls back to the mirror on its own.
 # shellcheck source-path=SCRIPTDIR/../lib source=maven-wrapper.sh
 . /usr/local/lib/platform/maven-wrapper.sh
 platform_use_recorded_repourl
 
-platform_mvn -B -ntp verify -DskipTests="$skip"
+if [ "$module" = "." ]; then
+  platform_mvn -B -ntp verify -DskipTests="$skip"
+  target="target"
+else
+  platform_mvn -B -ntp -pl "$module" -am verify -DskipTests="$skip"
+  target="$module/target"
+fi
 
 # Exactly one runnable jar, or the image would be ambiguous.
 jars=""
 count=0
-for f in target/*.jar; do
+for f in "$target"/*.jar; do
   [ -f "$f" ] || continue
   case "$f" in *-sources.jar | *-javadoc.jar | *-tests.jar | *-plain.jar) continue ;; esac
   jars="$jars $f"
   count=$((count + 1))
 done
 if [ "$count" -ne 1 ]; then
-  echo "platform-build: expected exactly one application jar in target/, found $count:${jars:- none}" >&2
-  echo "  Multi-module builds are not supported yet; build a single Spring Boot module." >&2
+  echo "platform-build: expected exactly one application jar in $target/, found $count:${jars:- none}" >&2
+  if [ "$module" = "." ]; then
+    echo "  Multi-module project? Set PLATFORM_MODULE to the module that builds the Spring Boot jar" >&2
+    echo "  (e.g. ENV PLATFORM_MODULE=app before RUN platform-build)." >&2
+  else
+    echo "  PLATFORM_MODULE must name the module that builds the Spring Boot jar (spring-boot-maven-plugin)." >&2
+  fi
   exit 1
 fi
 jar="${jars# }"
