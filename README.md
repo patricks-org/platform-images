@@ -37,7 +37,27 @@ COPY --from=build /layers/application/ ./
 
 ## Tags
 
-Each image gets `21` and `21.0.13.1`, both moving, plus `21.0.13.1-<YYYYMMDD>-<shortsha>`, which is immutable (the date is the commit date). **Deploy and build `FROM` by digest.** Tags are for humans and update bots. Builds are reproducible (`SOURCE_DATE_EPOCH` = commit time, `rewrite-timestamp`), so rebuilding an unchanged commit gives the same digest.
+Each image gets `21` and `21.0.13.1`, both moving, plus `21.0.13.1-<YYYYMMDD>-<shortsha>`, which is immutable (the date is the commit date). **Deploy and build `FROM` by digest.** Tags are for humans and update bots. Builds are reproducible (`SOURCE_DATE_EPOCH` = commit time, `rewrite-timestamp`, and every file's mtime set to the commit time), so rebuilding an unchanged commit gives the same digest, on CI or on a laptop.
+
+### Reproducing a published image
+
+You can check that a published image was built from its commit. Rebuild one architecture from a `git archive` of that commit (which stamps every file with the commit time), using the labels CI adds, and compare digests:
+
+```bash
+sha=<full commit sha>; image=java-runtime; arch=arm64
+dir="$(mktemp -d)"; git archive "$sha" images | tar -x -C "$dir"
+export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct "$sha")"
+docker buildx create --name repro --driver docker-container
+docker buildx build --builder repro --platform "linux/$arch" --provenance=false --sbom=false \
+  --label org.opencontainers.image.version=<immutable tag> \
+  --label org.opencontainers.image.revision="$sha" \
+  --label org.opencontainers.image.created="$(TZ=UTC date -r "$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)" \
+  --output "type=oci,dest=$dir/out,tar=false,rewrite-timestamp=true" "$dir/images/$image"
+jq -r '.manifests[0].digest' "$dir/out/index.json"   # equals the $arch entry of the published index
+docker buildx rm repro
+```
+
+Verified on 2026-12-14 for both images at `312928b` (arm64, macOS rebuild against GHCR). One gotcha: building from a working copy instead differs. `rewrite-timestamp` only clamps mtimes *newer* than the epoch, so a file older than the commit keeps its own mtime in a `COPY` layer.
 
 ## Local verification
 

@@ -58,6 +58,15 @@ jobs:
         id: meta
         run: scripts/image-meta.sh "$FAMILY" >> "$GITHUB_OUTPUT"
 
+      # rewrite-timestamp only *clamps* mtimes newer than SOURCE_DATE_EPOCH; older ones are
+      # kept and end up in COPY layers. A fresh checkout is normally newer than the commit,
+      # but a committer clock running ahead would break that, so set every mtime explicitly.
+      # Anyone can then rebuild the same digests from `git archive <sha>` (README).
+      - name: Normalize file times to the commit time
+        env:
+          EPOCH: ${{ steps.meta.outputs.epoch }}
+        run: find . -path ./.git -prune -o -exec touch -h -d "@${EPOCH}" {} +
+
       # Publish: push this arch's image by digest only (no tag yet). PR: load it into the
       # local Docker engine under a throwaway tag. Either way the smoke test then runs on
       # exactly the bytes that were built.
