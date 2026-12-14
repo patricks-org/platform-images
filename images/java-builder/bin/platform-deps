@@ -16,4 +16,20 @@ if [ ! -x ./mvnw ]; then
   exit 1
 fi
 
+# On a cold build the wrapper downloads Maven with a single wget/curl and no retries, and
+# Maven Central occasionally refuses that one request. Fetch it first, with retries; the
+# dependency downloads below use Maven's resolver, which retries on its own.
+attempt=1
+until ./mvnw -B -q --version >/dev/null; do
+  if [ "$attempt" -ge 3 ]; then
+    echo "platform-deps: ./mvnw could not download Maven after 3 attempts." >&2
+    echo "  Check distributionUrl in .mvn/wrapper/maven-wrapper.properties and https://status.maven.org" >&2
+    exit 1
+  fi
+  delay=$((attempt * ${PLATFORM_RETRY_DELAY:-15}))
+  echo "platform-deps: Maven download failed (attempt $attempt/3, error above); retrying in ${delay}s" >&2
+  sleep "$delay"
+  attempt=$((attempt + 1))
+done
+
 exec ./mvnw -B -ntp dependency:resolve dependency:resolve-plugins
