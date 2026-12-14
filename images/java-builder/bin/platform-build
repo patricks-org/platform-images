@@ -1,0 +1,46 @@
+#!/bin/sh
+# platform-build: build and test the service, then split the Spring Boot jar into layers.
+#
+#   SKIP_TESTS=false (default)  tests run here, so a plain `docker build` never yields an
+#                               image for untested code
+#   SKIP_TESTS=true             the golden path already ran the tests in its own job
+#
+# Output: /layers/{dependencies,spring-boot-loader,snapshot-dependencies,application}/, with
+# the launcher jar always named app.jar (java-runtime's ENTRYPOINT runs /app/app.jar), so the
+# app's <finalName> doesn't matter.
+set -eu
+
+skip="${SKIP_TESTS:-false}"
+case "$skip" in
+  true | false) ;;
+  *)
+    echo "platform-build: SKIP_TESTS must be 'true' or 'false', got '$skip'." >&2
+    exit 2
+    ;;
+esac
+
+./mvnw -B -ntp verify -DskipTests="$skip"
+
+# Exactly one runnable jar, or the image would be ambiguous.
+jars=""
+count=0
+for f in target/*.jar; do
+  [ -f "$f" ] || continue
+  case "$f" in *-sources.jar | *-javadoc.jar | *-tests.jar | *-plain.jar) continue ;; esac
+  jars="$jars $f"
+  count=$((count + 1))
+done
+if [ "$count" -ne 1 ]; then
+  echo "platform-build: expected exactly one application jar in target/, found $count:${jars:- none}" >&2
+  echo "  Multi-module builds are not supported yet; build a single Spring Boot module." >&2
+  exit 1
+fi
+jar="${jars# }"
+
+work="$(mktemp -d)"
+cp "$jar" "$work/app.jar"
+rm -rf /layers
+java -Djarmode=tools -jar "$work/app.jar" extract --layers --destination /layers
+rm -rf "$work"
+
+echo "platform-build: extracted $jar into /layers as app.jar"

@@ -1,0 +1,19 @@
+#!/bin/sh
+# platform-deps: resolve the project's dependencies and plugins into ~/.m2.
+#
+# Run it after copying only mvnw, .mvn/ and pom.xml, so the result is its own image layer
+# that stays cached until the pom (or the wrapper's Maven version) changes. The wrapper's
+# Maven download lands in ~/.m2/wrapper in the same layer, verified by distributionSha256Sum.
+set -eu
+
+if [ ! -f pom.xml ]; then
+  echo "platform-deps: no pom.xml in $(pwd). Copy mvnw, .mvn/ and pom.xml before running it." >&2
+  exit 1
+fi
+if [ ! -x ./mvnw ]; then
+  echo "platform-deps: ./mvnw is missing or not executable in $(pwd)." >&2
+  echo "  Commit the Maven wrapper with its executable bit: git update-index --chmod=+x mvnw" >&2
+  exit 1
+fi
+
+exec ./mvnw -B -ntp dependency:resolve dependency:resolve-plugins

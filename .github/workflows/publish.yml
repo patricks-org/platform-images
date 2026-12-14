@@ -1,0 +1,281 @@
+# Build, test and publish the platform base images (pipeline-lab ADRs 0007, 0008).
+#
+#   pull_request        build + smoke-test on both architectures; nothing is pushed
+#   push to main        same, then publish: push each arch by digest, test that exact
+#                       digest, and only then tag a multi-arch index
+#   schedule (weekly)   upstream freshness check, plus a reproducible rebuild of main
+#                       (unchanged inputs give the same digests, so nothing moves)
+#   workflow_dispatch   same as the schedule, on demand
+#
+# Multi-arch on native runners (no QEMU): one leg per architecture, merged by digest.
+# Every action is pinned by full commit SHA; the comment is the release it came from.
+name: publish
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 10 * * 1"
+      timezone: "America/Chicago"
+  workflow_dispatch:
+
+permissions: {}
+
+# One run per PR/branch. PR runs are superseded by newer pushes; main runs queue instead of
+# being cancelled half-way through a publish.
+concurrency:
+  group: publish-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build ${{ matrix.family }} (${{ matrix.platform.arch }})
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Push by digest on main. PR runs never log in, and a fork PR's token is read-only.
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # An image family is a <family>-builder / <family>-runtime pair plus test/<family>/.
+        family: [java]
+        platform:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    env:
+      FAMILY: ${{ matrix.family }}
+      ARCH: ${{ matrix.platform.arch }}
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Metadata from the commit
+        id: meta
+        run: scripts/image-meta.sh "$FAMILY" >> "$GITHUB_OUTPUT"
+
+      # Publish: push this arch's image by digest only (no tag yet). PR: load it into the
+      # local Docker engine under a throwaway tag. Either way the smoke test then runs on
+      # exactly the bytes that were built.
+      - name: Image names and outputs
+        id: names
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          for kind in builder runtime; do
+            name="ghcr.io/${OWNER,,}/${FAMILY}-${kind}"   # GHCR requires lowercase
+            if [[ "$PUBLISH" == "true" ]]; then
+              output="type=image,name=${name},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true"
+            else
+              output="type=docker,name=local/${FAMILY}-${kind}:candidate,rewrite-timestamp=true"
+            fi
+            echo "${kind}-name=${name}" >> "$GITHUB_OUTPUT"
+            echo "${kind}-output=${output}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Reproducible: SOURCE_DATE_EPOCH is the commit time and rewrite-timestamp clamps file
+      # mtimes to it, so rebuilding an unchanged commit gives the same digest. Buildx's own
+      # provenance/SBOM are off: Sigstore attestations come in M3, as for app images.
+      - name: Build runtime
+        id: runtime
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+        with:
+          context: images/${{ matrix.family }}-runtime
+          platforms: linux/${{ matrix.platform.arch }}
+          outputs: ${{ steps.names.outputs.runtime-output }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag-immutable }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.revision }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=${{ matrix.family }}-runtime-${{ matrix.platform.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.family }}-runtime-${{ matrix.platform.arch }}
+
+      - name: Build builder
+        id: builder
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
+        with:
+          context: images/${{ matrix.family }}-builder
+          platforms: linux/${{ matrix.platform.arch }}
+          outputs: ${{ steps.names.outputs.builder-output }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag-immutable }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.revision }}
+            org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=${{ matrix.family }}-builder-${{ matrix.platform.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.family }}-builder-${{ matrix.platform.arch }}
+
+      # Natively on this architecture: structure checks, then the fixture service built on
+      # both candidates and probed over HTTP. A failure here stops the run before any tag
+      # moves; an untagged digest left in GHCR is never referenced and ages out.
+      - name: Smoke test
+        env:
+          BUILDER_NAME: ${{ steps.names.outputs.builder-name }}
+          RUNTIME_NAME: ${{ steps.names.outputs.runtime-name }}
+          BUILDER_DIGEST: ${{ steps.builder.outputs.digest }}
+          RUNTIME_DIGEST: ${{ steps.runtime.outputs.digest }}
+        run: |
+          if [[ "$PUBLISH" == "true" ]]; then
+            builder_ref="${BUILDER_NAME}@${BUILDER_DIGEST}"
+            runtime_ref="${RUNTIME_NAME}@${RUNTIME_DIGEST}"
+          else
+            builder_ref="local/${FAMILY}-builder:candidate"
+            runtime_ref="local/${FAMILY}-runtime:candidate"
+          fi
+          "test/${FAMILY}/smoke.sh" "$builder_ref" "$runtime_ref"
+
+      - name: Record digests
+        if: env.PUBLISH == 'true'
+        env:
+          BUILDER_DIGEST: ${{ steps.builder.outputs.digest }}
+          RUNTIME_DIGEST: ${{ steps.runtime.outputs.digest }}
+        run: |
+          mkdir -p digests
+          echo "$BUILDER_DIGEST" > "digests/${FAMILY}-builder-${ARCH}"
+          echo "$RUNTIME_DIGEST" > "digests/${FAMILY}-runtime-${ARCH}"
+          {
+            echo "### ${FAMILY} (${ARCH})"
+            echo "| image | arch digest |"
+            echo "|---|---|"
+            echo "| ${FAMILY}-builder | \`$BUILDER_DIGEST\` |"
+            echo "| ${FAMILY}-runtime | \`$RUNTIME_DIGEST\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload digests
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.family }}-${{ matrix.platform.arch }}
+          path: digests/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Every arch leg passed its smoke test: assemble the multi-arch indexes and tag them.
+  merge:
+    name: tag ${{ matrix.family }}
+    needs: [build]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        family: [java]
+    env:
+      FAMILY: ${{ matrix.family }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Metadata from the commit
+        id: meta
+        run: scripts/image-meta.sh "$FAMILY" >> "$GITHUB_OUTPUT"
+
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-${{ matrix.family }}-*
+          path: digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Index annotations matter on GHCR: for a multi-arch image it reads source (which links
+      # the package to this repo) and description from the index, not from image labels.
+      - name: Create and tag multi-arch indexes
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          REVISION: ${{ steps.meta.outputs.revision }}
+          CREATED: ${{ steps.meta.outputs.created }}
+          TAG_MAJOR: ${{ steps.meta.outputs.tag-major }}
+          TAG_FULL: ${{ steps.meta.outputs.tag-full }}
+          TAG_IMMUTABLE: ${{ steps.meta.outputs.tag-immutable }}
+        run: |
+          {
+            echo "### Published ${FAMILY} images"
+            echo "Tags: \`${TAG_MAJOR}\`, \`${TAG_FULL}\`, \`${TAG_IMMUTABLE}\`. Pin by digest:"
+            echo
+            echo "| image | index digest |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for kind in builder runtime; do
+            name="ghcr.io/${OWNER,,}/${FAMILY}-${kind}"
+            refs=()
+            for f in digests/"${FAMILY}-${kind}"-*; do refs+=("${name}@$(cat "$f")"); done
+            if (( ${#refs[@]} != 2 )); then
+              echo "::error::Expected 2 arch digests for ${FAMILY}-${kind}, found ${#refs[@]}."
+              exit 1
+            fi
+
+            # The immutable tag may only ever name one set of images. Re-running an unchanged
+            # commit (schedule, dispatch) rebuilds the same digests and is a no-op; anything
+            # else means the build is not reproducible, and moving the tag would be a lie.
+            want="$(printf '%s\n' "${refs[@]#*@}" | sort | paste -sd' ' -)"
+            have="$(docker buildx imagetools inspect --raw "${name}:${TAG_IMMUTABLE}" 2>/dev/null \
+              | jq -r '[.manifests[].digest] | sort | join(" ")' || true)"
+            if [[ -n "$have" && "$have" != "$want" ]]; then
+              echo "::error title=Immutable tag conflict::${name}:${TAG_IMMUTABLE} already names [$have], this run built [$want]. Same commit, different bytes: the build is not reproducible. Investigate before publishing."
+              exit 1
+            fi
+
+            desc="$(sed -n 's/.*org\.opencontainers\.image\.description="\([^"]*\)".*/\1/p' "images/${FAMILY}-${kind}/Dockerfile")"
+            docker buildx imagetools create \
+              --annotation "index:org.opencontainers.image.source=${SOURCE}" \
+              --annotation "index:org.opencontainers.image.description=${desc}" \
+              --annotation "index:org.opencontainers.image.licenses=Apache-2.0" \
+              --annotation "index:org.opencontainers.image.revision=${REVISION}" \
+              --annotation "index:org.opencontainers.image.created=${CREATED}" \
+              --annotation "index:org.opencontainers.image.version=${TAG_IMMUTABLE}" \
+              -t "${name}:${TAG_MAJOR}" -t "${name}:${TAG_FULL}" -t "${name}:${TAG_IMMUTABLE}" \
+              "${refs[@]}"
+
+            digest="$(docker buildx imagetools inspect "${name}:${TAG_IMMUTABLE}" --format '{{.Manifest.Digest}}')"
+            echo "| \`${name}\` | \`${digest}\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  # Pinned upstream digests can't update themselves. This tells us when they should.
+  freshness:
+    name: upstream freshness
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check pinned upstream digests against their tags
+        run: scripts/check-upstream.sh
