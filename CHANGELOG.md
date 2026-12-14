@@ -4,6 +4,11 @@ Images have no SemVer. The tag scheme (`21`, `21.0.13.1`, `21.0.13.1-<YYYYMMDD>-
 
 ## Unreleased
 
+- Every published index (`java-builder`, `java-runtime`) gets a SLSA v1 build provenance attestation from this repo's `publish.yml` (Sigstore keyless, also pushed to GHCR as a referrer). The golden path verifies it instead of trusting the `org.opencontainers.image.source` label. Digests published before this change have no attestation; bump to the new ones (pipeline-lab ADR 0015).
+
+## 21.0.13.1-20261214-2b50f77 (2026-12-14)
+
+
 - `java-builder`: Maven 3.9.16 is baked into the wrapper cache, so apps on that version download no Maven. Other versions fall back from Maven Central to Google's Maven Central mirror (`MVNW_REPOURL`, checksum still verified). The fallback logs Central's HTTP status and sticks for `platform-build` via `~/.m2/wrapper/platform-repourl`. This replaces the Central-only retry. Fixes the amd64 smoke failures in runs 49216602785 and 49221386138 (ADR 0009).
 - `java-builder`: dependencies fall back to the same mirror when Maven Central refuses a transfer (run 49224683153: HTTP 429). `platform_mvn` reruns with `-U` and a global settings file that mirrors `central`; `platform-build` stays on it (ADR 0010).
 - `smoke.sh`: new check that `./mvnw` starts in the builder with no network.
