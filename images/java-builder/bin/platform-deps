@@ -4,6 +4,13 @@
 # Run it after copying only mvnw, .mvn/ and pom.xml, so the result is its own image layer
 # that stays cached until the pom (or the wrapper's Maven version) changes. The wrapper's
 # Maven download lands in ~/.m2/wrapper in the same layer, verified by distributionSha256Sum.
+#
+# Multi-module projects (root pom with <modules>): copy the root pom.xml *and every module's
+# pom.xml* (no sources yet). `dependency:resolve` can't be used there: it makes Maven resolve
+# each module's full dependency tree up front, and a module that depends on a sibling would
+# look for that sibling in Maven Central (it isn't built yet) and fail. `dependency:go-offline`
+# resolves on its own and skips artifacts that are in the reactor (excludeReactor, default
+# true in maven-dependency-plugin 3.x), so it is used instead; it also resolves the plugins.
 set -eu
 
 if [ ! -f pom.xml ]; then
@@ -16,6 +23,23 @@ if [ ! -x ./mvnw ]; then
   exit 1
 fi
 
+# An aggregator lists its modules; each one's pom.xml must be here before Maven starts, or
+# it fails with a less helpful "Child module ... does not exist".
+modules="$(sed -n 's:.*<module>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</module>.*:\1:p' pom.xml)"
+missing=""
+for m in $modules; do
+  case "$m" in
+    *.xml) pom="$m" ;;
+    *) pom="${m%/}/pom.xml" ;;
+  esac
+  [ -f "$pom" ] || missing="$missing $pom"
+done
+if [ -n "$missing" ]; then
+  echo "platform-deps: pom.xml lists modules whose pom is not in $(pwd):$missing" >&2
+  echo "  Copy every module's pom.xml before RUN platform-deps, e.g. COPY app/pom.xml app/" >&2
+  exit 1
+fi
+
 # Maven itself: baked into this image for the platform's Maven version, otherwise
 # downloaded with a fallback to Google's Maven Central mirror (see the library).
 # Dependencies: Maven Central, falling back to the mirror if Central refuses (platform_mvn).
@@ -23,4 +47,8 @@ fi
 . /usr/local/lib/platform/maven-wrapper.sh
 platform_ensure_maven
 
-platform_mvn -B -ntp dependency:resolve dependency:resolve-plugins
+if [ -n "$modules" ]; then
+  platform_mvn -B -ntp dependency:go-offline -DexcludeReactor=true
+else
+  platform_mvn -B -ntp dependency:resolve dependency:resolve-plugins
+fi
