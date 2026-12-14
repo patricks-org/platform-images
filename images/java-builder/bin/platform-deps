@@ -18,9 +18,9 @@ fi
 
 # Maven itself: baked into this image for the platform's Maven version, otherwise
 # downloaded with a fallback to Google's Maven Central mirror (see the library).
-# Dependencies below come from Maven Central through Maven's resolver, which retries.
+# Dependencies: Maven Central, falling back to the mirror if Central refuses (platform_mvn).
 # shellcheck source-path=SCRIPTDIR/../lib source=maven-wrapper.sh
 . /usr/local/lib/platform/maven-wrapper.sh
 platform_ensure_maven
 
-exec ./mvnw -B -ntp dependency:resolve dependency:resolve-plugins
+platform_mvn -B -ntp dependency:resolve dependency:resolve-plugins

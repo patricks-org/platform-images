@@ -31,7 +31,7 @@ COPY --from=build /layers/application/ ./
 ```
 
 - **`platform-deps`** resolves dependencies and plugins into `~/.m2` as a separate, cacheable layer. It needs only `mvnw`, `.mvn/` and `pom.xml`.
-- **Maven itself:** apps whose wrapper pins Maven 3.9.16 from Maven Central download no Maven at all, because it's baked in. Other versions are downloaded by `platform-deps`. If Maven Central refuses the download, it falls back to Google's Maven Central mirror; the wrapper still verifies `distributionSha256Sum`. Dependencies always come from Maven Central. See pipeline-lab ADR 0009.
+- **Maven itself:** apps whose wrapper pins Maven 3.9.16 from Maven Central download no Maven at all, because it's baked in. Other versions are downloaded by `platform-deps`. If Maven Central refuses the download, it falls back to Google's Maven Central mirror; the wrapper still verifies `distributionSha256Sum`. Dependencies come from Maven Central too. If Central refuses a transfer (403/429/5xx), `platform-deps`/`platform-build` retry once through the mirror (settings file `~/.m2/platform-mirror-settings.xml`, mirror id `central`) and stay on it. A real "not found" fails at once. See pipeline-lab ADRs 0009 and 0010.
 - **`platform-build`** runs `./mvnw verify`, which runs the tests unless `SKIP_TESTS=true`. It then writes the Spring Boot layered extract to `/layers`, always naming the jar `app.jar`. It needs exactly one application jar in `target/`.
 - **Don't add `--chown`** to the `COPY`s. App files stay `root:root`, so UID 65532 can read its code but not change it.
 - **JVM options.** The runtime sets `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"`. To override a default, use `JDK_JAVA_OPTIONS`, which is applied after it and so wins.

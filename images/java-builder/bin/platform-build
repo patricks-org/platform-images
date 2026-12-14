@@ -19,12 +19,13 @@ case "$skip" in
     ;;
 esac
 
-# Same Maven source as platform-deps chose (the wrapper's install dir depends on it).
+# Same Maven and dependency sources as platform-deps chose (the wrapper's install dir
+# depends on its URL); platform_mvn also falls back to the mirror on its own.
 # shellcheck source-path=SCRIPTDIR/../lib source=maven-wrapper.sh
 . /usr/local/lib/platform/maven-wrapper.sh
 platform_use_recorded_repourl
 
-./mvnw -B -ntp verify -DskipTests="$skip"
+platform_mvn -B -ntp verify -DskipTests="$skip"
 
 # Exactly one runnable jar, or the image would be ambiguous.
 jars=""

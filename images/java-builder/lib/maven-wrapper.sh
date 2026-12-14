@@ -52,3 +52,54 @@ platform_ensure_maven() {
   echo "  Check distributionUrl in .mvn/wrapper/maven-wrapper.properties, https://status.maven.org" >&2
   return 1
 }
+
+# --- Dependencies -------------------------------------------------------------------------
+# Maven Central also rate-limits dependency downloads from CI IPs (HTTP 429 on the first
+# POM, run 49224683153). platform_mvn runs ./mvnw; if Central refused a transfer, it reruns
+# with a global settings file that mirrors `central` to the same mirror, then keeps that for
+# later calls (platform-build) through a marker. The mirror entry's id is `central`, so
+# artifacts cached from either source count as coming from central: nothing re-downloads.
+# MAVEN_ARGS (read by Maven 3.9+) carries -gs, so user settings.xml still applies on top.
+platform_settings="$HOME/.m2/platform-mirror-settings.xml"
+
+platform_use_mirror_settings() {
+  mkdir -p "${platform_settings%/*}"
+  cat >"$platform_settings" <<XML
+<settings>
+  <mirrors>
+    <!-- Written by java-builder's platform helpers after Maven Central refused a download. -->
+    <mirror>
+      <id>central</id>
+      <mirrorOf>central</mirrorOf>
+      <url>$PLATFORM_MAVEN_MIRROR</url>
+    </mirror>
+  </mirrors>
+</settings>
+XML
+  MAVEN_ARGS="${MAVEN_ARGS:+$MAVEN_ARGS }-gs $platform_settings"
+  export MAVEN_ARGS
+}
+
+platform_mvn() {
+  if [ -f "$platform_settings" ]; then
+    platform_use_mirror_settings
+    ./mvnw "$@"
+    return
+  fi
+  log="$(mktemp)"
+  rc_file="$(mktemp)"
+  # "|| rc=$?" keeps set -e from ending the group before the status is saved.
+  { rc=0; ./mvnw "$@" 2>&1 || rc=$?; echo "$rc" >"$rc_file"; } | tee "$log"
+  rc="$(cat "$rc_file")"
+  if [ "$rc" -ne 0 ] && grep -q 'from/to central (https://repo.maven.apache.org' "$log"; then
+    refusal="$(grep -o 'status code: [0-9]*' "$log" | head -1)"
+    echo "platform: Maven Central refused a download (${refusal:-no HTTP status}); retrying with the mirror $PLATFORM_MAVEN_MIRROR" >&2
+    rm -f "$log" "$rc_file"
+    platform_use_mirror_settings
+    # -U: ignore failures Central left cached in the local repository.
+    ./mvnw -U "$@"
+    return
+  fi
+  rm -f "$log" "$rc_file"
+  return "$rc"
+}
