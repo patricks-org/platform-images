@@ -77,9 +77,20 @@ check "unzip and platform-* helpers present" "builder is missing unzip or the pl
   docker run --rm "$builder_ref" sh -c 'command -v unzip >/dev/null && test -x /usr/local/bin/platform-deps && test -x /usr/local/bin/platform-build'
 
 echo "--- fixture service"
-docker buildx build --builder "${SMOKE_BUILDER:-default}" --load --quiet \
+# Quiet on success, the full build log on failure: the cause (a Maven download error, a
+# red fixture test) lives in the RUN step's output, not in buildx's one-line summary.
+build_log="$(mktemp)"
+if ! docker buildx build --builder "${SMOKE_BUILDER:-default}" --load --progress=plain \
   --build-arg BUILDER_IMAGE="$builder_ref" --build-arg RUNTIME_IMAGE="$runtime_ref" \
-  -t "$fixture_tag" "$here/fixture" >/dev/null
+  -t "$fixture_tag" "$here/fixture" >"$build_log" 2>&1; then
+  fail "fixture build failed on the candidate images; build log follows"
+  echo "::group::fixture build log"
+  cat "$build_log"
+  echo "::endgroup::"
+  rm -f "$build_log"
+  exit 1
+fi
+rm -f "$build_log"
 pass "fixture built (its tests ran inside platform-build)"
 docker run -d --name "$container" -p 127.0.0.1::8080 "$fixture_tag" >/dev/null
 port="$(docker port "$container" 8080/tcp | head -1 | sed 's/.*://')"
