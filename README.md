@@ -11,6 +11,14 @@ Both images carry `io.github.patricks-org.jdk.version` (e.g. `21.0.13.1+2`). The
 
 ## Using them
 
+Every published index carries SLSA build provenance signed by this repo's `publish.yml`; the golden path refuses bases without it. Check one yourself:
+
+```sh
+gh attestation verify oci://ghcr.io/patricks-org/java-runtime@sha256:<index digest> --bundle-from-oci \
+  --owner patricks-org --signer-workflow patricks-org/platform-images/.github/workflows/publish.yml \
+  --source-ref refs/heads/main
+```
+
 ```dockerfile
 # syntax=docker/dockerfile:1@sha256:...
 FROM --platform=$BUILDPLATFORM ghcr.io/patricks-org/java-builder:21@sha256:<index digest> AS build
